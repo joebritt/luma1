@@ -52,6 +52,8 @@
 
 #define LM_EEPROM_MIDI_SYSEX_DLY    13        // delay between sysex chunks
 
+#define LM_EEPROM_MIDI_PC_ENABLE    14        // 1 = act on received MIDI Bank Select + Program Change (see LM_MIDI.h)
+
 
 // ... available ...
 
@@ -72,6 +74,7 @@
   MIDI Soft Thru            ENABLED
   MIDI Start Honor          disabled
   MIDI Send Velocity        ENABLED
+  MIDI Program Change       disabled
 */
 
 void eeprom_reset_to_factory_defaults();
@@ -118,6 +121,9 @@ bool eeprom_load_midi_send_velocity();
 
 void eeprom_save_midi_sysex_delay( uint8_t dly );
 uint8_t eeprom_load_midi_sysex_delay();
+
+void eeprom_save_midi_pc_enable( bool on );
+bool eeprom_load_midi_pc_enable();
 
 uint16_t eeprom_next_rambank_num();
 

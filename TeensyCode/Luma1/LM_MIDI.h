@@ -123,6 +123,29 @@ bool get_midi_send_vel();                     // if FALSE, send vel = 127 and us
 void set_midi_sysex_delay( uint8_t del );     // time between sysex chunks
 uint8_t get_midi_sysex_delay();
 
+// --- Bank Select + Program Change receive
+
+/*
+    Received Bank Select MSB (CC 0) chooses what a following Program Change 0-99 does.
+    The bank is remembered until the next CC 0, and is 0 at power-up. CC 32 (LSB) is ignored.
+    Program Change 100-127 is always ignored.
+
+      Bank 0    select pattern 00-99        (takes effect at end of current pattern if playing)
+      Bank 1    load voice bank 00-99       (all voices, from SD)
+      Bank 2    load pattern bank 00-99     (whole Z-80 RAM from SD, then Z-80 restarts; ignored while playing/recording)
+
+    In DAWs that number from 1 (e.g. Ableton): Bank 1 = CC0 value 0, Program 1 = PC 0.
+*/
+
+#define MIDI_PC_BANK_PATTERN        0
+#define MIDI_PC_BANK_VOICES         1
+#define MIDI_PC_BANK_PATTERN_BANK   2
+
+void set_midi_pc_enable( bool on );           // enable/disable acting on received Bank Select + Program Change
+bool get_midi_pc_enable();
+
+void myControlChange(byte channel, byte control, byte value);
+
 
 // drum trigger to/from MIDI
 

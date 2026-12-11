@@ -44,6 +44,7 @@
   MIDI Soft Thru            ENABLED
   MIDI Start Honor          disabled
   MIDI Send Velocity        ENABLED
+  MIDI Program Change       disabled
 */
 
 void eeprom_reset_to_factory_defaults() {
@@ -68,6 +69,8 @@ void eeprom_reset_to_factory_defaults() {
   eeprom_save_midi_send_velocity(   true            );
 
   eeprom_save_midi_sysex_delay(     50              );      // default 50ms delay
+
+  eeprom_save_midi_pc_enable(       false           );      // ignore received Program Change
 }
 
 
@@ -400,4 +403,19 @@ void eeprom_get_serial_number( char *sn ) {
   *sn = 0;      // null terminate
 
   Serial.println("done.");
+}
+
+
+// --- MIDI PROGRAM CHANGE RECEIVE ENABLE
+
+void eeprom_save_midi_pc_enable( bool on ) {
+  Serial.printf("Saving MIDI Program Change: %s\n", on?"ENABLED":"disabled");
+  EEPROM.write( LM_EEPROM_MIDI_PC_ENABLE, on?1:0 );
+}
+
+bool eeprom_load_midi_pc_enable() {
+  uint8_t m;
+  m = EEPROM.read( LM_EEPROM_MIDI_PC_ENABLE );
+  Serial.printf("Loaded MIDI Program Change: %s\n", (m == 1)?"ENABLED":"disabled" );
+  return (m == 1);                            // only exactly 1 is ON -- never-written EEPROM reads 0xff, treat as off
 }

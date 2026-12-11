@@ -41,4 +41,24 @@ bool z80_sequencer_running();
 
 void z80_patch_footswitch( bool down );         // simulate a PLAY/STOP footpedal press/release
 
+
+// --- Z80 RAM variables (LM-1 ROM v3.1, LM131ALL.BIN -- other ROM versions may differ)
+
+#define Z80_RAM_SEQ_STATUS      0xa001          // bit 0 = CHAIN on, bit 1 = RECORDING, bit 2 = PLAYING
+#define Z80_RAM_CUR_PATTERN     0xa002          // currently selected pattern, binary 0-99 (NOT BCD)
+
+#define Z80_NUM_PATTERNS        100
+
+// Select pattern 0-99, exactly as if the user typed 2 digits on the keypad (chain off).
+// If the sequencer is playing, the new pattern starts when the current one reaches its end.
+// Returns false (and changes nothing) if the pattern is out of range, CHAIN is on, or RECORDING is active.
+
+bool z80_select_pattern( uint8_t pat );
+
+// Load pattern bank 0-99 (whole Z-80 RAM, /RAMBANKS/nn on SD) and restart the Z-80, like menu command 02.
+// If the sequencer is playing it stops (the whole Z-80 RAM is replaced and the Z-80 restarts).
+// Returns false (and changes nothing) if out of range, RECORDING is active, or the menu is active.
+
+bool z80_load_pattern_bank( uint8_t bank );
+
 #endif

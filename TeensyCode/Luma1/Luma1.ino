@@ -37,6 +37,7 @@
 #include "LM_Z80Patches.h"          // Surgical changes to the Z-80 code
 #include "LM_LUI.h"                 // Teensy UI that uses Z-80 keyboard, displays, and drum I/O, and uses i2c OLED display for detailed UI
 #include "LM_Voices.h"              // Sample loading routines
+#include "LM_SDS.h"                 // MIDI Sample Dump Standard receive (MENU 74)
 #include "LM_MIDI.h"                // USB & DIN-5 MIDI support, note on/off, start/stop, MIDI clock, Sysex sample download
 #include "LM_OLED.h"                // OLED display support
 #include "LM_SDCard.h"              // SD card load / save / format
@@ -53,7 +54,7 @@ void reboot( bool factory_defaults );
 */
 
 #define   LUMA1_FW_VERSION_MAJOR    0
-#define   LUMA1_FW_VERSION_MINOR    945
+#define   LUMA1_FW_VERSION_MINOR    951
 
 char serial_number[9];                              // we terminate with 0 so we can use it as a string
 

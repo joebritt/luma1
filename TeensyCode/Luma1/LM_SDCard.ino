@@ -352,7 +352,14 @@ void store_ram_bank( uint8_t *ram_image, uint8_t banknum, char *ram_fn ) {
       break;
   }
 
-  // -- now write the new file
+  // -- now write the new file (make sure /RAMBANKS/nn exists, an empty slot may have no directory yet)
+
+  if( banknum < 100 ) {
+    char dir[24];
+    snprintf( dir, sizeof(dir), "/RAMBANKS/%02d", banknum );
+    if( !SD.exists( dir ) )
+      make_dir( dir );
+  }
 
   if ( file = SD.open( ram_fn, (O_RDWR | O_CREAT | O_TRUNC) ) ) {
     Serial.println("### open OK");
@@ -642,4 +649,152 @@ bool format_card() {
   }
   
   return r;
+}
+
+
+/* ---------------------------------------------------------------------------------------
+    Bank list helpers, used by the SysEx "bank list" request.
+    Use local File objects so we don't stomp on the shared root/file globals.
+*/
+
+#define BANK_INFO_NAME_LEN    24
+
+static void trim_trailing_space( char *s ) {
+  int n = strlen( s );
+  while( (n > 0) && ((s[n-1] == ' ') || (s[n-1] == '\r') || (s[n-1] == '\n') || (s[n-1] == '\t')) )
+    s[--n] = 0;
+}
+
+
+// A voice bank "has content" if /DRMBANKS/nn holds anything other than BANKNAME.TXT (the voice subdirectories).
+
+bool sd_voice_bank_info( uint8_t bank_num, char *name ) {
+  char path[48];
+  bool has_content = false;
+  File dir, entry, txt;
+
+  name[0] = 0;
+
+  snprintf( path, sizeof(path), "/DRMBANKS/%02d", bank_num );
+  dir = SD.open( path );
+
+  if( dir ) {
+    while( (entry = dir.openNextFile()) ) {
+      const char *n = entry.name();
+      if( (n[0] != '.') && (strcasecmp( n, "BANKNAME.TXT" ) != 0) )
+        has_content = true;
+      entry.close();
+      if( has_content )
+        break;
+    }
+    dir.close();
+  }
+
+  snprintf( path, sizeof(path), "/DRMBANKS/%02d/BANKNAME.TXT", bank_num );
+  txt = SD.open( path );
+
+  if( txt ) {
+    int got = txt.read( name, BANK_INFO_NAME_LEN-1 );
+    name[ (got > 0) ? got : 0 ] = 0;
+    txt.close();
+    trim_trailing_space( name );
+  }
+
+  return has_content;
+}
+
+
+// A pattern bank "has content" if /RAMBANKS/nn holds a (non-hidden) file. Its name is the file name.
+
+bool sd_pattern_bank_info( uint8_t bank_num, char *name ) {
+  char path[48];
+  bool has_content = false;
+  File dir, entry;
+
+  name[0] = 0;
+
+  snprintf( path, sizeof(path), "/RAMBANKS/%02d", bank_num );
+  dir = SD.open( path );
+
+  if( dir ) {
+    while( (entry = dir.openNextFile()) ) {
+      const char *n = entry.name();
+      if( (n[0] != '.') && !entry.isDirectory() ) {
+        snprintf( name, BANK_INFO_NAME_LEN, "%s", n );
+        has_content = true;
+      }
+      entry.close();
+      if( has_content )
+        break;
+    }
+    dir.close();
+  }
+
+  return has_content;
+}
+
+
+// Pattern (RAM) bank names are the name of the one file in /RAMBANKS/nn/, so renaming = renaming that file.
+// Characters FAT can't hold are replaced with '_'. Bank 255 = the active Z-80 RAM (name kept in /RAMBANKS/ACTIVE.TXT).
+
+void sanitize_sd_filename( const char *in, char *out, int out_size ) {
+  int n = 0;
+
+  for( const char *p = in; *p && (n < out_size - 1); p++ ) {
+    char c = *p;
+    if( (c < 0x20) || (c > 0x7e) || strchr( "/\\:*?\"<>|", c ) )
+      c = '_';
+    out[n++] = c;
+  }
+
+  while( (n > 0) && ((out[n-1] == ' ') || (out[n-1] == '.')) )      // FAT drops trailing spaces and dots
+    n--;
+
+  out[n] = 0;
+
+  if( n == 0 )
+    snprintf( out, out_size, "NO_NAME" );
+}
+
+
+bool rename_ram_bank( uint8_t bank_num, const char *new_name ) {
+  char clean[BANK_INFO_NAME_LEN];
+  char old_path[64], new_path[64];
+
+  sanitize_sd_filename( new_name, clean, sizeof(clean) );
+
+  if( bank_num == 0xff ) {
+    set_active_ram_bank_name( clean );
+    return true;
+  }
+
+  if( bank_num > 99 )
+    return false;
+
+  if( !sd_pattern_bank_info( bank_num, old_path ) ) {               // finds the bank's file name (skips dotfiles)
+    Serial.printf("rename_ram_bank: bank %02d is empty\n", bank_num);
+    return false;
+  }
+
+  snprintf( new_path, sizeof(new_path), "/RAMBANKS/%02d/%s", bank_num, clean );
+  snprintf( (char*)sd_scratch, 64, "/RAMBANKS/%02d/%s", bank_num, old_path );
+  snprintf( old_path, sizeof(old_path), "%s", (char*)sd_scratch );
+
+  if( strcmp( old_path, new_path ) == 0 )
+    return true;
+
+  bool ok;
+
+  if( strcasecmp( old_path, new_path ) == 0 ) {                     // only the case changes: FAT sees the same file, go via a temp name
+    snprintf( (char*)sd_scratch, 64, "/RAMBANKS/%02d/RENAME.TMP", bank_num );
+    ok = SD.rename( old_path, (char*)sd_scratch ) && SD.rename( (char*)sd_scratch, new_path );
+  }
+  else {
+    if( SD.exists( new_path ) )                                     // a stray file with the new name is in the way
+      SD.remove( new_path );
+    ok = SD.rename( old_path, new_path );
+  }
+  Serial.printf("rename_ram_bank: %s -> %s %s\n", old_path, new_path, ok ? "OK" : "FAILED");
+
+  return ok;
 }

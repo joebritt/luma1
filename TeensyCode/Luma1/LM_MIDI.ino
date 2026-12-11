@@ -84,6 +84,15 @@ bool midi_send_velocity;          // initialized from EEPROM
 bool honor_start_stop;            // initialized from EEPROM
 
 
+// --- BANK SELECT + PROGRAM CHANGE RECEIVE
+
+bool midi_pc_enable;              // initialized from EEPROM. true = act on received Bank Select + Program Change
+
+uint8_t midi_pc_bank = MIDI_PC_BANK_PATTERN;    // last received Bank Select MSB (CC 0), chooses what Program Change does
+
+bool midi_pc_loading = false;     // true while a load triggered by received Program Change is running (don't echo it back out)
+
+
 // --- SYSEX CHUNK DELAY
 
 uint8_t sysex_chunk_delay;        // initialized from EEPROM, delay between chunks, in ms
@@ -206,6 +215,8 @@ void init_midi() {
 
   honor_start_stop = eeprom_load_midi_start_honor();            // are we trying to "push" the start button upon MIDI Start?
 
+  midi_pc_enable = eeprom_load_midi_pc_enable();               // do we act on received Bank Select + Program Change?
+
 
   // -- set up the drum voice management (used for NOFs) table
 
@@ -235,6 +246,7 @@ void init_midi() {
   midiDIN.setHandleNoteOff(         din_myNoteOff         );
 
   midiDIN.setHandleProgramChange(   din_myProgramChange   );
+  midiDIN.setHandleControlChange(   din_myControlChange   );
   
   midiDIN.setHandleClock(           din_myClock           );
   midiDIN.setHandleStart(           din_myStart           );
@@ -257,6 +269,7 @@ void init_midi() {
   usbMIDI.setHandleNoteOff(         usb_myNoteOff         );
 
   usbMIDI.setHandleProgramChange(   usb_myProgramChange   );
+  usbMIDI.setHandleControlChange(   usb_myControlChange   );
   
   usbMIDI.setHandleClock(           usb_myClock           );
   usbMIDI.setHandleStart(           usb_myStart           );
@@ -359,6 +372,16 @@ void set_midi_sysex_delay( uint8_t del ) {
 uint8_t get_midi_sysex_delay()             {     return sysex_chunk_delay;         }
 
 
+// --- Program Change -> Pattern Select
+
+void set_midi_pc_enable( bool on ) {
+  midi_pc_enable = on;
+  Serial.printf("MIDI Bank Select + Program Change receive %s\n", midi_pc_enable?"ENABLED":"disabled");
+}
+
+bool get_midi_pc_enable()                 {     return midi_pc_enable;           }
+
+
 /* ---------------------------------------------------------------------------------------
     Interface-specific trampolines, which choose whether or not to call the actual handler based on interface enable settings
 */
@@ -404,6 +427,13 @@ void midiHOST01_myNoteOff(byte channel, byte note, byte velocity) {
 void din_myProgramChange(byte channel, byte pgm) {
   if( get_midi_note_in_route() & ROUTE_DIN5 ) {
     myProgramChange( channel, pgm );
+    midi_din_in_event();
+  }
+}
+
+void din_myControlChange(byte channel, byte control, byte value) {
+  if( get_midi_note_in_route() & ROUTE_DIN5 ) {
+    myControlChange( channel, control, value );
     midi_din_in_event();
   }
 }
@@ -500,6 +530,12 @@ bool getting_1st_din5_block = true;
 void din_mySystemExclusiveChunk(unsigned char *d, unsigned int len) {
   bool last = false;
 
+  if( sds_is_listening() ) {                // MENU 74 SDS receive: raw bytes to the SDS decoder, any SysEx route
+    sds_midi_in( d, len, SDS_PORT_DIN );
+    midi_din_in_event();
+    return;
+  }
+
   if( get_midi_sysex_route() & ROUTE_DIN5 ) {
       
     //Serial.printf("--> original\n");
@@ -562,6 +598,13 @@ void usb_myProgramChange(byte channel, byte pgm) {
   }
 }
 
+void usb_myControlChange(byte channel, byte control, byte value) {
+  if( get_midi_note_in_route() & ROUTE_USB ) {
+    myControlChange( channel, control, value );
+    midi_usb_in_event();
+  }
+}
+
 
 void usb_myClock() {
   if( get_midi_clock_in_route() & ROUTE_USB ) {
@@ -593,6 +636,12 @@ void usb_myStop() {
 
 
 void usb_mySystemExclusiveChunk(const byte *d, uint16_t len, bool last) {
+  if( sds_is_listening() ) {                // MENU 74 SDS receive: raw bytes to the SDS decoder, any SysEx route
+    sds_midi_in( d, len, SDS_PORT_USB );
+    midi_usb_in_event();
+    return;
+  }
+
   if( get_midi_sysex_route() & ROUTE_USB ) {
     mySystemExclusiveChunk( d, len, last );
     midi_usb_in_event();
@@ -800,18 +849,51 @@ void play_midi_drm( byte note, byte vel ) {
 }
 
 
-// Program Change messages load the voice bank with that program number
+// Bank Select MSB (CC 0) chooses what the next Program Change does -- see LM_MIDI.h.
+// CC 32 (Bank Select LSB) and all other CCs are ignored.
+
+void myControlChange(byte channel, byte control, byte value) {
+
+  if( control == 0 ) {
+    midi_pc_bank = value;
+    Serial.printf("Bank Select MSB = %d\n", value);
+  }
+}
+
 
 void myProgramChange(byte channel, byte pgm) {
 
-  if( (uint8_t)pgm <= 99 ) {
-    Serial.printf("Program Change val = %d\n", pgm);
-    teensy_drives_z80_bus( true );
-    load_voice_bank( voice_load_bm, pgm );
-    teensy_drives_z80_bus( false );
+  if( !midi_pc_enable ) {
+    Serial.printf("Program Change %d ignored (MIDI Program Change receive is off, menu 79)\n", pgm);
+    return;
   }
-  else
-    Serial.printf("### ERROR: Program Change val = %d\n", pgm);
+
+  if( (uint8_t)pgm > 99 ) {
+    Serial.printf("Program Change %d ignored (only 0-99 used)\n", pgm);
+    return;
+  }
+
+  Serial.printf("Program Change %d, bank %d\n", pgm, midi_pc_bank);
+
+  midi_pc_loading = true;                               // don't echo loads we were told to do back out as MIDI
+
+  switch( midi_pc_bank ) {
+    case MIDI_PC_BANK_PATTERN:      z80_select_pattern( pgm );                // takes/releases the bus itself
+                                    break;
+
+    case MIDI_PC_BANK_VOICES:       teensy_drives_z80_bus( true );
+                                    load_voice_bank( BANK_LOAD_ALL, pgm );
+                                    teensy_drives_z80_bus( false );
+                                    break;
+
+    case MIDI_PC_BANK_PATTERN_BANK: z80_load_pattern_bank( pgm );             // takes/releases the bus, restarts the Z-80
+                                    break;
+
+    default:                        Serial.printf("Program Change ignored, unknown bank %d\n", midi_pc_bank);
+                                    break;
+  }
+
+  midi_pc_loading = false;
 }
 
 
@@ -1041,11 +1123,23 @@ void handle_midi_out() {
 }
 
 
-void didProgramChange( byte pgm ) {
-  Serial.printf("Sending MIDI Program Change: %02d\n", pgm);
+// called after a voice bank is loaded. Sent as Bank Select 1 + Program Change so that another Luma-1 (or a DAW
+// recording it) sees the same "load voice bank" command we receive.
 
-  midiDIN.sendProgramChange( pgm, (midi_chan == 0)?1:midi_chan );
-  usbMIDI.sendProgramChange( pgm, (midi_chan == 0)?1:midi_chan );
+void didProgramChange( byte pgm ) {
+  byte chan = (midi_chan == 0)?1:midi_chan;
+
+  if( midi_pc_loading ) {                     // the load came from a received Program Change, don't echo it (avoids MIDI loops)
+    return;
+  }
+
+  Serial.printf("Sending MIDI Bank Select %d + Program Change: %02d\n", MIDI_PC_BANK_VOICES, pgm);
+
+  midiDIN.sendControlChange( 0, MIDI_PC_BANK_VOICES, chan );
+  midiDIN.sendProgramChange( pgm, chan );
+
+  usbMIDI.sendControlChange( 0, MIDI_PC_BANK_VOICES, chan );
+  usbMIDI.sendProgramChange( pgm, chan );
 }
 
 
@@ -1482,6 +1576,7 @@ void send_sysex( int len, uint8_t *b );
 
 #define CMD_PARAM           0x04
 #define CMD_NAME_UTIL       0x05
+#define CMD_BANK_LIST       0x06        // REQUEST only (0x0e), reply is 0x06
 
 #define CMD_REQUEST         0x08        // OR into CMD to turn it into a REQUEST
 
@@ -1541,6 +1636,7 @@ typedef struct {
 #define SX_PARAM_MIDI_SOFT_THRU   0x07      // MIDI Soft Thru: On / Off
 #define SX_PARAM_MIDI_START_EN    0x08      // MIDI Start Enable: Enabled / Disabled
 #define SX_PARAM_MIDI_SEND_VEL    0x09      // MIDI Send Velocity: Enabled / Disabled
+#define SX_PARAM_MIDI_PC_ENABLE   0x0a      // MIDI Bank Select + Program Change receive (MENU 79): Enabled / Disabled
 
 #define SX_PARAM_REBOOT           0xf0      // Reboot: Just Reboot / Reset to Factory Default Settings    WRITE-ONLY
 #define SX_PARAM_KEYPRESS         0xfe      // jam in a key                                               WRITE-ONLY
@@ -1576,6 +1672,39 @@ typedef struct {
   uint8_t pad[5];                       // unused, pad
 } __attribute__((packed)) sx_name_util_hdr_t;
                                         // nothing after, all data in struct
+
+
+// === BANK LIST
+
+//  cmd = 0x0e is a request for the list of all 100 voice banks or pattern banks on the SD card.
+//  Only list_type is used in the request, the rest can be zero.
+//
+//  Reply is ONE message, cmd = 0x06: this 32-byte header followed by 100 x 32-byte entries (sx_bank_list_entry_t),
+//  3232 bytes before packing. Banks are in order 00-99, entry n is bank n.
+
+#define SX_LIST_VOICE_BANKS   0x00
+#define SX_LIST_PATTERN_BANKS 0x01
+
+#define SX_BANK_LIST_COUNT    100
+
+typedef struct {
+  uint8_t cmd;                          // 0x0e request, 0x06 reply
+  uint8_t list_type;                    // SX_LIST_VOICE_BANKS or SX_LIST_PATTERN_BANKS
+  uint8_t count;                        // reply: number of entries that follow (100)
+  uint8_t active_bank;                  // reply: voice list -> bank last loaded into STAGING (0xff if unknown), pattern list -> 0xff
+  uint8_t midi_pc_enable;               // reply: MENU 79, 1 = Bank Select + Program Change receive ON, 0 = off   (hdr_version >= 1)
+  uint8_t midi_chan;                    // reply: Luma-1 MIDI channel, 0 = OMNI, 1-16                             (hdr_version >= 1)
+  uint8_t hdr_version;                  // reply: 1 = bytes 4 & 5 are valid (0 in firmware 0.948)
+  uint8_t pad[25];                      // unused, pad
+} __attribute__((packed)) sx_bank_list_hdr_t;
+
+#define SX_BANK_PRESENT       0x01      // entry flag: bank has content (voice: sample folders, pattern: a RAM image file)
+
+typedef struct {
+  uint8_t flags;                        // SX_BANK_PRESENT
+  char name[24];                        // C string. Voice: BANKNAME.TXT contents. Pattern: RAM image file name. "" if none.
+  uint8_t pad[7];                       // unused, pad
+} __attribute__((packed)) sx_bank_list_entry_t;
 
 
 
@@ -1680,8 +1809,18 @@ void sysex_ram_store( uint8_t *se, int len ) {
 
     sysex_store_epilogue();                                     // release the bus, reboot z-80
   }
-  else {
-    store_ram_bank( (uint8_t*)&se[SYSEX_HEADER_SIZE], hdr->bank, hdr->name );
+  else if( hdr->bank < 100 ) {
+    char path[64];
+
+    if( strchr( vname, '/' ) )                                  // full path (what Luma.tools sends today): use as-is
+      snprintf( path, sizeof(path), "%s", vname );
+    else {                                                      // bare name: put it in the bank's directory, up to 23 chars
+      char clean[24];
+      sanitize_sd_filename( vname, clean, sizeof(clean) );
+      snprintf( path, sizeof(path), "/RAMBANKS/%02d/%s", hdr->bank, clean );
+    }
+
+    store_ram_bank( (uint8_t*)&se[SYSEX_HEADER_SIZE], hdr->bank, path );
   }
 }
 
@@ -1921,6 +2060,11 @@ void sysex_param( uint8_t *se, int len ) {
                                   eeprom_save_midi_send_velocity( v ? true:false );    
                                   break;
 
+    case SX_PARAM_MIDI_PC_ENABLE: Serial.printf("   MIDI Program Change Enable: %02d\n", v );
+                                  set_midi_pc_enable( v ? true:false );
+                                  eeprom_save_midi_pc_enable( v ? true:false );
+                                  break;
+
     case SX_PARAM_REBOOT:         Serial.printf("   Reboot: %02d\n", v );     reboot( v ? true:false );           break;
 
     case SX_PARAM_KEYPRESS:       Serial.printf("   Keypress: %02d\n", v );
@@ -1935,7 +2079,7 @@ void sysex_param( uint8_t *se, int len ) {
 
 void sysex_param_request( uint8_t *se, int len ) {
   int encoded_size = 0;
-  uint8_t v;
+  uint8_t v = 0xff;                               // 0xff = unknown parameter (was uninitialized garbage)
   sx_parm_hdr_t *hdr = (sx_parm_hdr_t*)se;
 
   // figure out which parameter
@@ -1962,6 +2106,8 @@ void sysex_param_request( uint8_t *se, int len ) {
     case SX_PARAM_MIDI_START_EN:  v = honorMIDIStartStopState()?1:0;  Serial.printf("   MIDI Start Enable: %02d\n", v );  break;
 
     case SX_PARAM_MIDI_SEND_VEL:  v = get_midi_send_vel()?1:0;        Serial.printf("   MIDI Start Enable: %02d\n", v );  break;
+
+    case SX_PARAM_MIDI_PC_ENABLE: v = get_midi_pc_enable()?1:0;       Serial.printf("   MIDI Program Change Enable: %02d\n", v );  break;
 
     default:                      Serial.printf("   *** Unexpected param: %02x, ignoring\n\n",hdr->param);                break;
   }
@@ -2023,7 +2169,8 @@ void sysex_name_util( uint8_t *se, int len ) {
                               break;
 
     case SX_RAM_BANK_NAME:    Serial.printf("   RAM Pattern Bank name: %s\n", vname );
-                              Serial.printf("   *** CAN ONLY *READ* RAM PATTERN BANK NAME FOR NOW\n\n");
+                              if( !rename_ram_bank( hdr->bank, vname ) )
+                                beep_failure();
                               break;
 
     case SX_SERIAL_NUMBER:    Serial.printf("   Serial Number: %s\n", vname );
@@ -2091,6 +2238,63 @@ void sysex_name_util_request( uint8_t *se, int len ) {
   encoded_size += 1;                                // for the unencoded mfr ID in location 0
 
   // --- transmit
+
+  send_sysex( encoded_size, sysex_encode_buf );
+}
+
+
+
+// Send the list of all 100 voice banks or pattern banks, with names and "present" flags, in one SysEx message.
+// This reads ~200 directories on the SD card, so it can take a moment; MIDI input waits meanwhile.
+
+void sysex_bank_list_request( uint8_t *se, int len ) {
+  int encoded_size = 0;
+  uint8_t list_type = ((sx_bank_list_hdr_t*)se)->list_type;         // grab it before we reuse the buffer
+  sx_bank_list_hdr_t *hdr = (sx_bank_list_hdr_t*)sysex_decode_buf;
+  sx_bank_list_entry_t *entries = (sx_bank_list_entry_t*)&sysex_decode_buf[sizeof(sx_bank_list_hdr_t)];
+  int msg_len = sizeof(sx_bank_list_hdr_t) + SX_BANK_LIST_COUNT * sizeof(sx_bank_list_entry_t);
+
+  Serial.printf("-- Bank List request, type %d\n", list_type);
+
+  if( (list_type != SX_LIST_VOICE_BANKS) && (list_type != SX_LIST_PATTERN_BANKS) ) {
+    Serial.printf("   *** Unexpected list_type: %02x, ignoring\n", list_type);
+    return;
+  }
+
+  memset( sysex_decode_buf, 0, msg_len );
+
+  hdr->cmd = CMD_BANK_LIST;                                         // reply, REQUEST bit cleared
+  hdr->list_type = list_type;
+  hdr->count = SX_BANK_LIST_COUNT;
+  hdr->midi_pc_enable = midi_pc_enable ? 1:0;
+  hdr->midi_chan = get_midi_channel();
+  hdr->hdr_version = 1;
+  hdr->active_bank = 0xff;
+
+  if( list_type == SX_LIST_VOICE_BANKS ) {
+    uint8_t ab = get_orig_bank_num();                               // returns 0x7f on error
+    if( ab < SX_BANK_LIST_COUNT )
+      hdr->active_bank = ab;
+  }
+
+  for( int bank = 0; bank != SX_BANK_LIST_COUNT; bank++ ) {
+    bool present;
+
+    if( list_type == SX_LIST_VOICE_BANKS )
+      present = sd_voice_bank_info( bank, entries[bank].name );
+    else
+      present = sd_pattern_bank_info( bank, entries[bank].name );
+
+    entries[bank].flags = present ? SX_BANK_PRESENT : 0;
+  }
+
+  // --- encode: F0, mfr ID, packed data, F7 (MIDI lib adds F0/F7)
+
+  sysex_encode_buf[0] = OUR_MIDI_MFR_ID;
+
+  encoded_size = pack_sysex_data( msg_len, sysex_decode_buf, &sysex_encode_buf[1] );
+
+  encoded_size += 1;                                                // for the unencoded mfr ID in location 0
 
   send_sysex( encoded_size, sysex_encode_buf );
 }
@@ -2334,6 +2538,8 @@ void mySystemExclusiveChunk(const byte *d, uint16_t len, bool last) {
         case (CMD_PARAM + CMD_REQUEST):         sysex_param_request( sysex_decode_buf, sysex_decode_idx );        break;
 
         case (CMD_NAME_UTIL + CMD_REQUEST):     sysex_name_util_request( sysex_decode_buf, sysex_decode_idx );    break;
+
+        case (CMD_BANK_LIST + CMD_REQUEST):     sysex_bank_list_request( sysex_decode_buf, sysex_decode_idx );    break;
       }
     }
   }

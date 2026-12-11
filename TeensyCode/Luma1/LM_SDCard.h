@@ -58,6 +58,13 @@ void copy_ram_to_sd_bank( uint8_t banknum );            // save currently active
 void store_ram_bank( uint8_t *ram_image, uint8_t banknum, char *ram_fn );    // save ram_image to /RAMBANKS/banknum/ram_fn. if banknum == 255, save to active Z-80 RAM & reboot 
 
 uint8_t *get_ram_bank( uint8_t banknum );               // return buf with 8KB from SD card file (banknum 00-99) or local Z-80 RAM (banknum = 0xff), NULL for error
+// Bank list helpers (for the SysEx bank list). name must hold 24 chars. Return TRUE if the bank has content.
+
+bool sd_voice_bank_info( uint8_t bank_num, char *name );      // name = BANKNAME.TXT contents, "" if none
+bool rename_ram_bank( uint8_t bank_num, const char *new_name );   // rename the file in /RAMBANKS/nn (255 = active RAM name), FAT-safe
+void sanitize_sd_filename( const char *in, char *out, int out_size );
+bool sd_pattern_bank_info( uint8_t bank_num, char *name );    // name = RAM image file name, "" if none
+
 void load_ram_bank( uint8_t banknum );                  // replace Z-80 RAM with first file found in /RAMBANKS/banknum
 
 char *get_ram_bank_name( uint8_t bank_num );            // 0xff for current Z-80 RAM

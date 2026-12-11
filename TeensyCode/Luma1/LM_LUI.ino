@@ -152,6 +152,8 @@ char *lui_actions( uint8_t cmd ) {
     case 0x71:  return (char*)"Send Sample Bank";    
     case 0x72:  return (char*)"Send Patterns";
     case 0x73:  return (char*)"Send Patt Bank";
+    case 0x74:  return (char*)"SDS Receive";
+    case 0x79:  return (char*)"MIDI Prog Change";
     case 0x80:  return (char*)"MIDI Channel";
     case 0x81:  return (char*)"MIDI Notes OUT";
     case 0x82:  return (char*)"MIDI Notes IN";
@@ -316,6 +318,19 @@ char *lui_val_info( uint8_t cmd, uint8_t val, bool val_is_valid ) {
               return (char*)"Send Patt Bank";
               break;
     
+    case 74:  show_top_banner( (char*)"SDS Sample Receive" );
+              return handle_val_sds_mode( val, val_is_valid );
+              break;
+
+    case 79:  show_top_banner( (char*)"MIDI Program Change" );
+              if( val_is_valid ) {
+                switch( val ) {
+                  case 00:  return (char*)"off";
+                  case 01:  return (char*)"ON";
+                }
+              }
+              break;
+
     case 80:  show_top_banner( (char*)"Choose MIDI Channel" );
               return (char*)"00 is OMNI";
               break;
@@ -508,6 +523,9 @@ bool draw_lui_display() {
   
       case LUI_GOT_VAL:                                 
                               switch( cmd ) {
+                                case 74:  display_ui_sds();
+                                          break;
+
                                 case 55:  display_ui_eprom_dump();
                                           break;
   
@@ -880,6 +898,16 @@ void handle_local_ui() {
                                   local_ui_state = LUI_CMD_COMPLETE;
                                   break;
                         
+                        case 74:  valid_range( 0, 2 );                      // 00 = keep pitch (24 kHz), 01 = raw, 02 = lo-fi (12 kHz)
+                                  input_digits_init_preload( 0 );
+                                  local_ui_state = LUI_GET_VAL;
+                                  break;
+
+                        case 79:  valid_range( 0, 1 );                      // off, ON (Bank 0 = pattern, 1 = voices, 2 = pattern bank)
+                                  input_digits_init_preload( (get_midi_pc_enable() ? 1:0) );
+                                  local_ui_state = LUI_GET_VAL;
+                                  break;
+
                         case 80:  valid_range( 0, 16 );                     // 00 is OMNI, then chans 1 - 16
                                   input_digits_init_preload( dec2bcd( get_midi_channel() ) );
                                   local_ui_state = LUI_GET_VAL;
@@ -990,6 +1018,10 @@ void handle_local_ui() {
                                     copy_ram_to_sd_bank( val );
                                     break;
   
+                          case 74:  if( !logic_ui_sds( kc, val ) )           // SDS receive, stays here until PLAY/STOP
+                                      cmd_completed = false;
+                                    break;
+
                           case 55:  //Serial.print("CMD: EPROM Dump "); Serial.println( val );
                                     if( !logic_ui_eprom_dump( kc ) )
                                       cmd_completed = false;                  // keep us here until it's done
@@ -1037,6 +1069,11 @@ void handle_local_ui() {
                                     send_pattern_RAM_sysex( val );
                                     break;
                                     
+                          case 79:  Serial.printf("CMD: MIDI Program Change %02x\n", val );
+                                    set_midi_pc_enable( val ? true:false );
+                                    eeprom_save_midi_pc_enable( val ? true:false );
+                                    break;
+
                           case 80:  Serial.print("CMD: MIDI Channel "); Serial.println( val );
                                     set_midi_channel( val );
                                     break;

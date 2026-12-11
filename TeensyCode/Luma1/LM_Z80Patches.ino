@@ -125,6 +125,94 @@ void z80_seq_ctl( bool state ) {
 }
 
 
+// --- select a pattern by writing the Z-80's "current pattern" variable
+
+/*
+    How the LM-1 v3.1 ROM handles pattern selection (from disassembly):
+
+      - Typing 2 digits with CHAIN off ends up at 0x848d:  ld hl,0a002h / ld (hl),c
+        i.e. the keypad just stores the binary pattern number in 0xa002. Nothing else.
+
+      - The sequencer (re)starts a pattern in the routine at 0x8bd5. With CHAIN off it reads 0xa002,
+        looks up the pattern start in the table at 0xa07e, and plays from there. When a pattern reaches
+        its end (0x8cb6) it jumps back through 0x8b9b -> 0x8bd5, so a new value in 0xa002 is picked up
+        on the next loop -- same as the original LM-1 "select next pattern while playing" behavior.
+
+      - The PATT display is refreshed from 0xa002 by the main loop (0x85ce), so it updates by itself.
+
+    With CHAIN on, 0xa002 is overwritten from the chain at every pattern start, and while RECORDING the
+    pattern end pointer is derived from 0xa002, so we leave both of those cases alone.
+*/
+
+bool z80_select_pattern( uint8_t pat ) {
+  uint8_t status;
+  bool ok = false;
+
+  if( pat >= Z80_NUM_PATTERNS )
+    return false;
+
+  teensy_drives_z80_bus( true );                    // *** Teensy owns Z-80 bus
+
+  status = z80_bus_read( Z80_RAM_SEQ_STATUS );
+
+  if( status & Z80_SEQ_CHAIN_ON ) {
+    Serial.printf("Pattern select %02d ignored: CHAIN is on\n", pat);
+  }
+  else if( status & Z80_SEQ_RECORDING ) {
+    Serial.printf("Pattern select %02d ignored: RECORDING\n", pat);
+  }
+  else {
+    z80_bus_write( Z80_RAM_CUR_PATTERN, pat );
+    Serial.printf("Pattern select %02d (%s)\n", pat, (status & Z80_SEQ_PLAYING) ? "at end of current pattern" : "now");
+    ok = true;
+  }
+
+  teensy_drives_z80_bus( false );                   // *** Teensy releases Z-80 bus
+
+  return ok;
+}
+
+
+// --- load a whole pattern bank (Z-80 RAM image) from SD and restart the Z-80
+
+bool z80_load_pattern_bank( uint8_t bank ) {
+  uint8_t status;
+
+  if( bank >= Z80_NUM_PATTERNS )
+    return false;
+
+  if( lui_is_active() ) {                           // menu owns the bus & displays, don't yank the Z-80 out from under it
+    Serial.printf("Pattern bank load %02d ignored: menu is active\n", bank);
+    return false;
+  }
+
+  teensy_drives_z80_bus( true );                    // *** Teensy owns Z-80 bus
+
+  status = z80_bus_read( Z80_RAM_SEQ_STATUS );
+
+  if( status & Z80_SEQ_RECORDING ) {               // don't throw away a take in progress
+    Serial.printf("Pattern bank load %02d ignored: sequencer is recording\n", bank);
+    teensy_drives_z80_bus( false );
+    return false;
+  }
+
+  if( status & Z80_SEQ_PLAYING )                    // the new RAM image replaces the sequencer state, so the Z-80 restart below stops playback
+    Serial.printf("Pattern bank load %02d: sequencer was playing, it will stop\n", bank);
+
+  Serial.printf("Loading pattern bank %02d\n", bank);
+
+  load_ram_bank( bank );                            // replaces all of Z-80 RAM
+
+  z80_reset( true );                                // same restart sequence as menu command 02
+  teensy_drives_z80_bus( false );                   // *** Teensy releases Z-80 bus
+  z80_reset( false );
+
+  delay( 250 );                                     // let the Z-80 get up and running
+
+  return true;
+}
+
+
 // --- call frequently, handles timers that change patch states
 
 void handle_z80_patches() {
