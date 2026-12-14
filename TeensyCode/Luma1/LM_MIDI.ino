@@ -192,7 +192,16 @@ void din_midi_begin( int chan ) {
 }
 
 
+// DIN-5 receive buffer. The Teensy default is 64 bytes = 20 ms of MIDI at full speed, and the MIDI library only
+// parses 1 byte per read() call, so a busy main loop (e.g. menus redrawing the OLED) can overrun it during a
+// long back-to-back SysEx stream like an SDS dump. 4 KB = 1.3 s of continuous MIDI.
+
+#define DIN_RX_EXTRA_BYTES      4096
+DMAMEM uint8_t din_rx_extra[DIN_RX_EXTRA_BYTES];
+
 void init_midi() {
+
+  HW_MIDI.addMemoryForRead( din_rx_extra, sizeof(din_rx_extra) );
 
   // -- restore settings from eeprom
   
@@ -749,6 +758,15 @@ elapsedMicros midi_in_yield_time;
 void handle_midi_in() {
   int run_loops = MIDI_IN_LOOPS_IDLE;
   int yield_loops;
+
+  if( sds_is_listening() ) {              // SDS dump coming in: parse every DIN byte that's waiting, not just a few
+    for( int n = 0; (n < 512) && HW_MIDI.available(); n++ ) {
+      if( midi_chan == 0 )
+        midiDIN.read();
+      else
+        midiDIN.read( midi_chan );
+    }
+  }
 
   if( luma_is_playing() )
     run_loops = MIDI_IN_LOOPS_PLAYING;    // do this for LUI responsiveness when not running z80 sequencer

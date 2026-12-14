@@ -76,8 +76,35 @@ bool sds_is_listening() {
 }
 
 
+// USB serial log, to diagnose senders that don't work: shows the header we accept and the first few
+// messages we can't use while waiting for one.
+
+static int sds_ignored_logged = 0;
+
 void sds_midi_in( const uint8_t *d, int len, uint8_t port ) {
+  int before = sds_status()->state;
+
   sds_rx( d, len, port, millis() );
+
+  const sds_status_t *s = sds_status();
+
+  if( (before == SDS_WAIT_HEADER) && (s->state == SDS_RECEIVING) ) {
+    Serial.printf("SDS: header from %s, ch %d, sample %d, %d bits, %.1f Hz, %lu frames%s\n",
+                  (port == SDS_PORT_DIN) ? "DIN-5" : "USB", s->chan, s->sample_number, s->bits, s->rate_hz,
+                  (unsigned long)s->length, s->extended ? " (extended)" : "");
+  }
+  else if( (s->state == SDS_WAIT_HEADER) && (len > 0) && (sds_ignored_logged < 8) ) {
+    sds_ignored_logged++;
+    Serial.printf("SDS: waiting for header, ignored %s chunk, %d bytes:", (port == SDS_PORT_DIN) ? "DIN-5" : "USB", len);
+    for( int i = 0; (i < len) && (i < 8); i++ )
+      Serial.printf(" %02x", d[i]);
+    Serial.printf("%s ... %02x\n", (len > 8) ? " .." : "", d[len-1]);
+  }
+  else if( (before == SDS_RECEIVING) && (s->state == SDS_RECEIVING) && (s->packets_bad + s->packets_missing > 0) &&
+           (sds_ignored_logged < 16) ) {
+    sds_ignored_logged++;
+    Serial.printf("SDS: %lu bad / %lu missing packets so far\n", (unsigned long)s->packets_bad, (unsigned long)s->packets_missing);
+  }
 }
 
 
@@ -114,6 +141,7 @@ static void sds_arm( uint16_t voice ) {
   sds_last_pct = -1;
 
   sds_start( sds_out_buf, max_len, sds_mode_rate(), sds_send_reply );
+  sds_ignored_logged = 0;
 
   z80_bus_write( PATT_DISPLAY, voice_num_map[(voice & 0xf) - 4] );     // PATT shows the target voice
   z80_bus_write( LINK_DISPLAY, 0xff );                                 // LINK shows % received, blank for now
